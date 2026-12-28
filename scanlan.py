@@ -1008,11 +1008,9 @@ class App:
         return d["ip"] if d["id"] == "self" else d["id"]
 
     def label(self, d):
-        fallback = {"router": "Router", "self": "This computer", "device": "Unknown device"}
-        brand = re.sub(r"^(shenzhen|hui ?zhou|guangdong|dongguan|hangzhou|beijing|shanghai)( city)? ", "",
-                       d["vendor"], flags=re.I)  # skip city names
-        maker = brand and re.split(r"[ ,.]", brand)[0] + " device"
-        return self.names.get(self.key(d)) or d["host"] or d["name"] or d["model"] or maker or fallback[d["kind"]]
+        """Primary label: a manual rename, else a friendly brand/type name.
+        The real host name is shown in the details panel instead."""
+        return display_name(d, self.names.get(self.key(d), ""), self.kind_of(d))
 
     def kind_of(self, d):
         if d["kind"] == "router":
@@ -1097,6 +1095,8 @@ class App:
             f"{self.kind_of(d)}  ·  {'Wi-Fi' if self.is_wifi(d) else 'Wired'}"
             + ("  ·  this computer" if d["kind"] == "self" else ""))
         lines = [self.label(d) + ("   (NEW)" if d["new"] else ""), role, "", f"IP     {d['ip']}"]
+        if d["host"]:
+            lines.append(f"Host   {d['host']}")
         if d["mac"]:
             private = int(d["mac"][:2], 16) & 2
             lines.append(f"MAC  {d['mac']}" + ("  (randomised)" if private else ""))
