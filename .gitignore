@@ -1,0 +1,22 @@
+# Build artifacts (rebuildable via build_app.py; attach to Releases instead)
+ScanLan.exe
+ScanLan.app/
+*.tar.xz
+build/
+dist/
+*.spec
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Local device history written at runtime
+.scanlan_history.json
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,5 @@
+# Normalize line endings; keep scripts LF so shebangs work on macOS/Linux
+* text=auto
+*.py text eol=lf
+*.txt text
+*.md text
