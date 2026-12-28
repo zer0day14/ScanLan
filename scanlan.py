@@ -624,6 +624,12 @@ def display_name(device, custom, kind):
     return custom or brand_name(device) or kind
 
 
+def name_matches(haystack, query):
+    """Case-insensitive substring match for the device-list search box; an
+    empty query matches everything."""
+    return query.strip().lower() in haystack.lower()
+
+
 def ssh_command(ip, user):
     """The command that opens a terminal window with an SSH session."""
     if user and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", user):
@@ -729,6 +735,8 @@ class App:
         st.configure("Vertical.TScrollbar", background=T["line"], troughcolor=T["bg"], bordercolor=T["bg"],
                      arrowcolor=T["text"], lightcolor=T["line"], darkcolor=T["line"])
         st.map("Vertical.TScrollbar", background=[("disabled", T["bg"])], arrowcolor=[("disabled", T["bg"])])
+        st.configure("TEntry", fieldbackground=T["grid"], foreground=T["text"], insertcolor=T["text"],
+                     bordercolor=T["line"], lightcolor=T["grid"], darkcolor=T["grid"])
         st.configure("New.TButton", foreground=T["new"])
         st.configure("TCheckbutton", background=T["bg"], foreground=T["dim"], font=self.small,
                      indicatorbackground=T["grid"], indicatorforeground=T["text"])
@@ -792,6 +800,12 @@ class App:
             self.buttons[name] = b = ttk.Button(grid, text=text, command=action, state="disabled")
             b.grid(row=i // 2, column=i % 2, sticky="ew", padx=2, pady=2)
             grid.columnconfigure(i % 2, weight=1, uniform="actions")
+        search = tk.Frame(side, bg=T["panel"])
+        search.pack(side="top", fill="x", padx=14, pady=(12, 6))
+        tk.Label(search, text="Search", bg=T["panel"], fg=T["dim"], font=self.small).pack(side="left", padx=(0, 6))
+        self.search_var = tk.StringVar(root)
+        self.search_var.trace_add("write", lambda *a: self.fill())
+        ttk.Entry(search, textvariable=self.search_var, font=self.small).pack(side="left", fill="x", expand=True)
         self.list = ttk.Treeview(side, columns=("name", "ip"), show="headings", selectmode="browse")
         self.list.heading("name", text="Device", anchor="w")
         self.list.heading("ip", text="Address", anchor="w")
@@ -1049,13 +1063,16 @@ class App:
         top = self.list.yview()[0]
         self.shown = [d for d in self.devices if d["online"] or self.show_offline.get()]
         self.list.delete(*self.list.get_children())
-        for d in self.shown:
+        query = self.search_var.get()
+        for d in self.shown:  # the map shows every device; the list is filtered by the search box
+            if not name_matches(self.label(d) + " " + self.kind_of(d), query):
+                continue
             tags = [category(self.ports.get(d["id"])) if d["online"] else "offline"] + ["new"] * d["new"]
             self.list.insert("", "end", iid=d["id"], tags=tags,
                              values=(("NEW  " if d["new"] else "") + self.label(d), d["ip"] if d["online"] else "offline"))
         if self.selected not in [d["id"] for d in self.shown]:
             self.selected = None
-        if self.selected:
+        if self.selected and self.list.exists(self.selected):
             self.list.selection_set(self.selected)
         self.list.yview_moveto(top)
         self.refresh_alert()
@@ -1065,7 +1082,7 @@ class App:
     def select(self, ident):
         if ident and ident != self.selected:
             self.selected = ident
-            if self.list.selection() != (ident,):
+            if self.list.exists(ident) and self.list.selection() != (ident,):
                 self.list.selection_set(ident)
                 self.list.see(ident)
             self.show_info()
