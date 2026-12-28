@@ -64,6 +64,32 @@ TYPE_WORDS = [
     ("Smart device", r"^esp|tasmota|shelly|plug|bulb|camera|homepod|audioaccessory|echo|nest|\bring\b"),
     ("Desktop", r"desktop|\bpc\b|\brig\b|imac|macmini|^mac\d"),
 ]
+# Friendly brand names, shown in place of a cryptic host name when a signal
+# (host, mDNS name, model or manufacturer) makes the brand clear. First match
+# wins, so more specific patterns come first.
+BRAND_NAMES = [
+    ("Xbox", r"xbox"),
+    ("PlayStation", r"playstation|\bps[345]\b"),
+    ("Nintendo Switch", r"nintendo"),
+    ("Apple TV", r"apple ?tv|appletv"),
+    ("iPhone", r"iphone"),
+    ("iPad", r"ipad"),
+    ("MacBook", r"macbook"),
+    ("iMac", r"imac"),
+    ("Mac mini", r"mac ?mini|macmini"),
+    ("HomePod", r"homepod|audioaccessory"),
+    ("Galaxy Tab", r"galaxy[ -]?tab"),
+    ("Galaxy phone", r"galaxy"),
+    ("Pixel", r"pixel"),
+    ("Roku", r"roku"),
+    ("Chromecast", r"chromecast"),
+    ("Fire TV", r"fire ?tv|firetv"),
+    ("Amazon Echo", r"\becho\b|alexa"),
+    ("Sonos", r"sonos"),
+    ("Raspberry Pi", r"raspberry|raspberrypi|\brpi\b"),
+    ("Synology NAS", r"synology"),
+    ("QNAP NAS", r"qnap"),
+]
 # The same, for the manufacturer's name. Only used when nothing better is known.
 VENDOR_WORDS = [
     ("Printer", r"canon|epson|brother|lexmark|xerox|kyocera"),
@@ -580,6 +606,22 @@ def guess_type(device, ports):
     if device["mac"] and int(device["mac"][:2], 16) & 2:
         return "Phone"  # phones hide behind randomised MAC addresses
     return "Unknown"
+
+
+def brand_name(device):
+    """A friendly brand name (Xbox, iPhone, Roku...) when a signal makes it
+    clear, else '' so the caller falls back to the general type."""
+    fields = (device["host"], device.get("name", ""), device.get("model", ""), device.get("vendor", ""))
+    for friendly, words in BRAND_NAMES:
+        if any(re.search(words, text, re.I) for text in fields):
+            return friendly
+    return ""
+
+
+def display_name(device, custom, kind):
+    """The primary label: a manual rename wins, then a brand name, then the
+    general type."""
+    return custom or brand_name(device) or kind
 
 
 def ssh_command(ip, user):
