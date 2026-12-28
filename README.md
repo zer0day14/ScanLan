@@ -5,6 +5,10 @@ discovers the devices on your LAN and draws them as a star topology around your
 router — internet at the top, wired devices below, Wi‑Fi devices fanned out to
 the side — and colour-codes each one by the ports it has open.
 
+![ScanLan screenshot](docs/screenshot.png)
+
+*(Screenshot uses example devices; names and addresses are placeholders.)*
+
 Runs on **Windows, macOS and Linux** with **Python 3.8+** and the standard
 library only (`tkinter` for the GUI). No third-party packages required.
 
