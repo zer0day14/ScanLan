@@ -11,6 +11,7 @@ Runs on Windows, macOS and Linux with Python 3.8+ and tkinter only.
 It only looks at the local private network you are connected to. Use it on
 networks you own or have permission to scan.
 """
+import errno
 import html
 import http.client
 import ipaddress
@@ -33,18 +34,18 @@ from pathlib import Path
 
 # ---------------------------------------------------------------- customise --
 TITLE = "ScanLan"
-THEME = {
-    "bg": "#0b0f14", "panel": "#121922", "grid": "#16202b", "line": "#25506b",
-    "text": "#d7e3ee", "dim": "#7b8fa3", "select": "#ffffff",
-    "accent": "#d7e3ee", "new": "#ff7ad9", "offline": "#3d4c5a",
+THEME = {  # ZeroRing's red, black and white
+    "bg": "#080808", "panel": "#101010", "grid": "#1a1a1a", "line": "#2e2e2e",
+    "text": "#ededed", "dim": "#a0a0a0", "select": "#ffffff",
+    "accent": "#ff1f2d", "hover": "#ff5a64", "picked": "#4a0b11", "new": "#ff1f2d", "offline": "#4a4a4a",
 }
 # Device colours, decided by which of the PORTS below are open.
 COLORS = {
-    "ssh": "#ff5c5c",       # red: SSH is the only open port
-    "ssh+": "#4da3ff",      # blue: SSH and other ports
-    "open": "#ffd24a",      # yellow: open ports, but not SSH
-    "none": "#7b8fa3",      # grey: none of the checked ports are open
-    "checking": "#33475a",  # dark: still being checked
+    "ssh": "#ff1f2d",       # red: SSH is the only open port
+    "ssh+": "#ff9aa0",      # light red: SSH and other ports
+    "open": "#ededed",      # white: open ports, but not SSH
+    "none": "#6e6e6e",      # grey: no open ports found
+    "checking": "#3a3a3a",  # dark: still being checked
 }
 LEGEND = [("ssh", "SSH only"), ("ssh+", "SSH + other ports"), ("open", "Other ports, no SSH"),
           ("none", "No open ports found")]
@@ -576,6 +577,74 @@ def open_ports(ip):
         return [p for p in pool.map(check, PORTS) if p]
 
 
+# Errors that mean this computer ran short of sockets, not that the port is closed.
+BUSY = {errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM, errno.EADDRNOTAVAIL, 10024, 10055}
+
+
+def port_open(ip, port, timeout):
+    for attempt in range(50):
+        try:
+            with socket.create_connection((ip, port), timeout=timeout) as s:
+                # Scanning this computer, a socket can end up connected to itself.
+                return s.getsockname() != s.getpeername()
+        except OSError as e:
+            if e.errno not in BUSY:
+                return False
+            time.sleep(0.1)
+    return False
+
+
+def scan_all_ports(ip, progress=lambda done, found: None, stop=None, ports=range(1, 65536),
+                   workers=1000 if WINDOWS else 500,  # Linux allows about 1000 open files
+                   timeout=1.5):
+    """Try every TCP port on one device and return the open ones, lowest first.
+
+    `progress(done, found)` is called as it goes. Setting the `stop` event ends it early."""
+    stop = stop or threading.Event()
+    todo, found, done, lock = iter(ports), [], 0, threading.Lock()
+
+    def work():
+        nonlocal done
+        while not stop.is_set():
+            with lock:
+                port = next(todo, None)
+            if port is None:
+                return
+            up = port_open(ip, port, timeout)
+            with lock:
+                done += 1
+                if up:
+                    found.append(port)
+
+    threads = [threading.Thread(target=work, daemon=True) for _ in range(min(workers, len(ports)))]
+    for t in threads:
+        t.start()
+    while True:
+        alive = next((t for t in threads if t.is_alive()), None)
+        if alive:
+            alive.join(0.2)
+        with lock:
+            progress(done, sorted(found))
+        if not alive:
+            return sorted(found)
+
+
+def port_name(port):
+    """What usually listens on a port, or ''. It's a guess from the number, not a check."""
+    if port in PORTS:
+        return PORTS[port]
+    try:
+        return socket.getservbyport(port, "tcp")
+    except (OSError, OverflowError):
+        return ""
+
+
+def ports_text(ports, most=20):
+    """Open ports as one line for the side panel."""
+    shown = ", ".join(f"{p} {port_name(p)}".strip() for p in ports[:most])
+    return shown + (f" and {len(ports) - most} more" if len(ports) > most else "")
+
+
 def category(ports):
     """Which COLORS entry a device gets. `ports` is None while checking."""
     if ports is None:
@@ -642,7 +711,9 @@ def ssh_command(ip, user):
                 "-e", 'tell application "Terminal" to activate']
     for terminal, flag in (("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"),
                            ("xfce4-terminal", "-x"), ("kitty", "--"), ("xterm", "-e")):
-        if shutil.which(terminal):
+        path = shutil.which(terminal)
+        # Debian can make Zutty the default terminal, and its window closes at once.
+        if path and os.path.basename(os.path.realpath(path)) != "zutty":
             return [terminal, flag, "ssh", target]
     raise ValueError(f"no terminal program found. Run: ssh {target}")
 
@@ -687,15 +758,15 @@ def load_names():
 class App:
     def __init__(self):
         import tkinter as tk
-        from tkinter import simpledialog, ttk
-        self.tk, self.dialog = tk, simpledialog
+        from tkinter import font as tkfont, simpledialog, ttk
+        self.tk, self.ttk, self.dialog = tk, ttk, simpledialog
         if WINDOWS:
             import ctypes
             try:
                 ctypes.windll.shcore.SetProcessDpiAwareness(1)
             except (AttributeError, OSError):
                 pass
-        self.root = root = tk.Tk()
+        self.root = root = tk.Tk(className="ScanLan")
         if WINDOWS and PACKAGED:
             try:
                 root.iconbitmap(default=sys.executable)
@@ -703,11 +774,14 @@ class App:
                 pass
         self.px = max(1.0, root.winfo_fpixels("1i") / 96)  # sharp on hi-dpi screens
         family = "Segoe UI" if WINDOWS else "Helvetica Neue" if MAC else "DejaVu Sans"
-        self.font, self.small, self.big = (family, 10), (family, 9), (family, 15, "bold")
         self.names, self.devices, self.net = load_names(), [], None
+        self.fonts = [(tkfont.Font(root, family=family, size=size, weight=weight), size)
+                      for size, weight in ((10, "normal"), (9, "normal"), (15, "bold"))]
+        self.font, self.small, self.big = (f for f, _ in self.fonts)
         self.selected, self.ports, self.busy = None, {}, False
         self.history, self.known, self.last_scan, self.shown = load_history(), {}, 0, []
         self.events = queue.Queue()
+        self.full = None  # the all-ports scan window, while there is one
 
         T, s = THEME, self.px
         root.title(TITLE)
@@ -719,12 +793,21 @@ class App:
         st.configure("TButton", background=T["grid"], foreground=T["text"], font=self.font,
                      bordercolor=T["line"], lightcolor=T["grid"], darkcolor=T["grid"], padding=6)
         st.map("TButton", background=[("active", T["line"])], foreground=[("disabled", T["dim"])])
+        st.configure("Go.TButton", background=T["accent"], foreground=T["bg"],
+                     bordercolor=T["accent"], lightcolor=T["accent"], darkcolor=T["accent"])
+        st.map("Go.TButton", background=[("disabled", T["grid"]), ("active", T["hover"])])
         st.configure("Treeview", background=T["panel"], fieldbackground=T["panel"], borderwidth=0,
+                     bordercolor=T["line"], lightcolor=T["panel"], darkcolor=T["panel"],
                      foreground=T["text"], font=self.small, rowheight=int(25 * s))
+        self.style = st
+        self.text_size(0)
+        for keys, step in ((("equal", "plus", "KP_Add"), 10), (("minus", "KP_Subtract"), -10), (("Key-0", "KP_0"), None)):
+            for key in keys:
+                root.bind(f"<Control-{key}>", lambda e, step=step: self.text_size(step))
         st.configure("Treeview.Heading", background=T["grid"], foreground=T["dim"],
                      font=self.small, relief="flat")
         st.map("Treeview.Heading", background=[("active", T["grid"])])
-        st.map("Treeview", background=[("selected", T["line"])], foreground=[("selected", T["select"])])
+        st.map("Treeview", background=[("selected", T["picked"])], foreground=[("selected", T["select"])])
         st.configure("TCombobox", fieldbackground=T["grid"], background=T["grid"], foreground=T["text"],
                      arrowcolor=T["text"], bordercolor=T["line"], lightcolor=T["grid"], darkcolor=T["grid"])
         st.map("TCombobox", fieldbackground=[("readonly", T["grid"])],
@@ -737,10 +820,11 @@ class App:
         st.map("Vertical.TScrollbar", background=[("disabled", T["bg"])], arrowcolor=[("disabled", T["bg"])])
         st.configure("TEntry", fieldbackground=T["grid"], foreground=T["text"], insertcolor=T["text"],
                      bordercolor=T["line"], lightcolor=T["grid"], darkcolor=T["grid"])
+        st.map("TEntry", bordercolor=[("focus", T["accent"])])
         st.configure("New.TButton", foreground=T["new"])
         st.configure("TCheckbutton", background=T["bg"], foreground=T["dim"], font=self.small,
                      indicatorbackground=T["grid"], indicatorforeground=T["text"])
-        st.map("TCheckbutton", background=[("active", T["bg"])], indicatorbackground=[("selected", T["line"])])
+        st.map("TCheckbutton", background=[("active", T["bg"])], indicatorbackground=[("selected", T["accent"])])
         st.configure("TProgressbar", background=T["accent"], troughcolor=T["grid"],
                      bordercolor=T["grid"], lightcolor=T["accent"], darkcolor=T["accent"])
 
@@ -749,7 +833,7 @@ class App:
         tk.Label(top, text=TITLE, bg=T["bg"], fg=T["accent"], font=self.big).pack(side="left")
         self.status = tk.Label(top, bg=T["bg"], fg=T["dim"], font=self.font)
         self.status.pack(side="left", padx=16)
-        self.scan_btn = ttk.Button(top, text="Scan again", command=self.start_scan)
+        self.scan_btn = ttk.Button(top, text="Scan again", style="Go.TButton", command=self.start_scan)
         self.scan_btn.pack(side="right")
         self.auto = ttk.Combobox(top, values=[self.auto_text(m) for m in (0, 5, 15, 60)], state="readonly",
                                  width=17, font=self.small)
@@ -800,6 +884,8 @@ class App:
             self.buttons[name] = b = ttk.Button(grid, text=text, command=action, state="disabled")
             b.grid(row=i // 2, column=i % 2, sticky="ew", padx=2, pady=2)
             grid.columnconfigure(i % 2, weight=1, uniform="actions")
+        self.buttons["all"] = b = ttk.Button(grid, text="Scan all ports", command=self.scan_all, state="disabled")
+        b.grid(row=3, column=0, columnspan=2, sticky="ew", padx=2, pady=2)
         search = tk.Frame(side, bg=T["panel"])
         search.pack(side="top", fill="x", padx=14, pady=(12, 6))
         tk.Label(search, text="Search", bg=T["panel"], fg=T["dim"], font=self.small).pack(side="left", padx=(0, 6))
@@ -851,6 +937,8 @@ class App:
             elif kind == "error":
                 self.last_scan = time.time()  # wait a full interval before trying again
                 self.finish(data)
+            elif kind == "full":
+                self.full_progress(*data)
             elif kind == "ports":
                 self.ports[data[0]] = data[1]
                 if self.busy:
@@ -988,6 +1076,82 @@ class App:
         self.fill()
         threading.Thread(target=lambda: self.events.put(("ports", (ident, open_ports(ip)))), daemon=True).start()
 
+    def scan_all(self):
+        """Try all 65,535 ports on the selected device, listing them in their own window."""
+        if self.full:  # one at a time: bring the running one to the front
+            self.full["window"].lift()
+            return
+        d = self.current()
+        tk, ttk, T, s = self.tk, self.ttk, THEME, self.px
+        window = tk.Toplevel(self.root, bg=T["bg"])
+        window.title(f"All ports - {self.label(d)} ({d['ip']})")
+        window.geometry(f"{int(380 * s)}x{int(460 * s)}")
+        note = tk.Label(window, bg=T["bg"], fg=T["text"], font=self.font, anchor="w", justify="left",
+                        text=f"Scanning {d['ip']}. This can take a few minutes.", wraplength=int(350 * s))
+        note.pack(fill="x", padx=14, pady=(12, 6))
+        bar = ttk.Progressbar(window, maximum=65535)
+        bar.pack(fill="x", padx=14)
+        buttons = tk.Frame(window, bg=T["bg"])
+        buttons.pack(side="bottom", fill="x", padx=14, pady=12)
+        table = ttk.Treeview(window, columns=("port", "name"), show="headings", selectmode="browse")
+        table.heading("port", text="Open port", anchor="w")
+        table.heading("name", text="Usually", anchor="w")
+        table.column("port", width=int(100 * s), stretch=False)
+        table.pack(fill="both", expand=True, padx=14, pady=(10, 0))
+        scan = {"window": window, "note": note, "bar": bar, "table": table, "ident": d["id"], "ip": d["ip"],
+                "stop": threading.Event(), "found": [], "over": False}
+        scan["button"] = ttk.Button(buttons, text="Stop", command=scan["stop"].set)
+        scan["button"].pack(side="right")
+
+        def copy():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(", ".join(map(str, scan["found"])))
+        ttk.Button(buttons, text="Copy list", command=copy).pack(side="right", padx=8)
+
+        def close():
+            scan["stop"].set()
+            self.full = None
+            window.destroy()
+        window.protocol("WM_DELETE_WINDOW", close)
+        self.full = scan
+
+        def work():
+            def progress(done, found):
+                self.events.put(("full", (scan, done, found, False)))
+            found = scan_all_ports(scan["ip"], progress, scan["stop"])
+            self.events.put(("full", (scan, None, found, True)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def full_progress(self, scan, done, found, over):
+        if scan is not self.full:  # its window was closed
+            return
+        if done is not None:
+            scan["done"] = done
+            scan["bar"]["value"] = done
+        for port in found:
+            if port not in scan["found"]:
+                scan["found"].append(port)
+                scan["found"].sort()
+                scan["table"].insert("", scan["found"].index(port), values=(port, port_name(port)))
+        count = f"{len(scan['found'])} open port{'' if len(scan['found']) == 1 else 's'}"
+        tried = f"{scan.get('done', 0):,} of 65,535"
+        if not over:
+            scan["note"]["text"] = f"Scanning {scan['ip']}: {tried} tried, {count}."
+            return
+        stopped = scan["stop"].is_set()
+        scan["note"]["text"] = (f"Stopped after {tried}. {count}." if stopped
+                                else f"Done. {count} on {scan['ip']}.")
+        scan["button"].configure(text="Close", command=lambda: self.close_full(scan))
+        ident = scan["ident"]
+        if scan["found"] and ident in self.ports:  # show them on the map and in the side panel too
+            self.ports[ident] = sorted(set(self.ports[ident] or []) | set(scan["found"]))
+            self.fill()
+
+    def close_full(self, scan):
+        if self.full is scan:
+            self.full = None
+        scan["window"].destroy()
+
     def web_address(self, d):
         ports = self.ports.get(d["id"]) or []
         port = next((p for p in WEB_PORTS if p in ports), None)
@@ -996,6 +1160,20 @@ class App:
 
     def open_web(self):
         webbrowser.open(self.web_address(self.current()))
+
+    def text_size(self, step):
+        """Make all text larger or smaller by some percent (None: back to normal) and remember it."""
+        try:
+            size = int(self.names.get("setting|text", 100))
+        except (TypeError, ValueError):
+            size = 100
+        size = 100 if step is None else max(60, min(200, size + step))
+        for font, normal in self.fonts:
+            font.configure(size=max(5, round(normal * size / 100)))
+        self.style.configure("Treeview", rowheight=int(25 * self.px * size / 100))
+        if step != 0:
+            self.names["setting|text"] = str(size)
+            self.save()
 
     def open_ssh(self):
         d = self.current()
@@ -1097,7 +1275,8 @@ class App:
         online = bool(d) and d["online"]
         ports = self.ports.get(d["id"]) if d else None
         usable = {"web": online and self.web_address(d), "ssh": online and 22 in (ports or ()), "copy": d,
-                  "rename": d, "ports": online and ports is not None, "known": d and (d["new"] or not online)}
+                  "rename": d, "ports": online and ports is not None, "known": d and (d["new"] or not online),
+                  "all": online}
         for name, button in self.buttons.items():
             button["state"] = "normal" if usable[name] else "disabled"
         self.buttons["known"]["text"] = "Forget" if d and not online and not d["new"] else "Mark known"
@@ -1126,7 +1305,7 @@ class App:
         elif ports is None:
             lines += ["", "Checking ports..."]
         else:
-            lines += ["", "Open ports: " + ", ".join(f"{p} {PORTS[p]}" for p in ports) if ports
+            lines += ["", "Open ports: " + ports_text(ports) if ports
                       else "None of the common ports are open."]
         self.info["text"] = "\n".join(lines)
 

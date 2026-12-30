@@ -19,10 +19,12 @@ library only (`tkinter` for the GUI). No third-party packages required.
 
 - **Live network map** — devices laid out around your router, wired vs. Wi‑Fi.
 - **Colour-coded by open ports:**
-  - 🔴 red — SSH open (only)
-  - 🔵 blue — SSH plus other ports open
-  - 🟡 yellow — other ports open, no SSH
-  - ⚪ grey — nothing obvious open
+  - red — SSH open (only)
+  - light red — SSH plus other ports open
+  - white — other ports open, no SSH
+  - grey — nothing obvious open
+- **Scan all ports** — try all 65,535 TCP ports on one device.
+- **Text size** — Ctrl with +, - or 0, remembered between runs.
 - **Device identification** — manufacturer lookup from MAC (OUI), plus mDNS and
   SSDP/UPnP names and device types where available.
 - **History & alerts** — remembers devices it has seen and flags new ones.

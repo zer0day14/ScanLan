@@ -27,17 +27,17 @@ def icon_png(size=256):
     def near_line(x, y, x1, y1):
         t = max(0, min(1, ((x - .5) * (x1 - .5) + (y - .5) * (y1 - .5)) / ((x1 - .5) ** 2 + (y1 - .5) ** 2)))
         return math.hypot(x - .5 - t * (x1 - .5), y - .5 - t * (y1 - .5))
-    nodes = [(.5, .18, (255, 92, 92)), (.22, .74, (77, 163, 255)), (.78, .74, (255, 210, 74))]
+    nodes = [(.5, .18, (255, 31, 45)), (.22, .74, (255, 31, 45)), (.78, .74, (255, 31, 45))]
     rows = bytearray()
     for j in range(size):
         rows.append(0)
         for i in range(size):
             x, y = (i + .5) / size, (j + .5) / size
             corner = math.hypot(max(abs(x - .5) - .3, 0), max(abs(y - .5) - .3, 0))
-            color, alpha = (18, 25, 34), max(0, min(1, (.2 - corner) * size))
+            color, alpha = (8, 8, 8), max(0, min(1, (.2 - corner) * size))
             if any(near_line(x, y, nx, ny) < .018 for nx, ny, _ in nodes):
-                color = (123, 143, 163)
-            for nx, ny, c in nodes + [(.5, .5, (215, 227, 238))]:
+                color = (160, 160, 160)
+            for nx, ny, c in nodes + [(.5, .5, (237, 237, 237))]:
                 if math.hypot(x - nx, y - ny) < .105:
                     color = c
             rows += bytes((*color, round(alpha * 255)))
